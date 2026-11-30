@@ -1,6 +1,6 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import * as api from "../../api";
-import type { ConversationDetail, Source, Space } from "../../api";
+import type { AskEvent, ChatMessage, ConversationDetail, Source, Space } from "../../api";
 
 export function Chat({
   space,
@@ -67,21 +67,32 @@ export function Chat({
     const text = question.trim();
     if (!text) return;
     const spaceId = space.id;
+    gen.current += 1;
     const token = gen.current;
+    const previous = conversation;
+    const draft = draftTurn(previous, text);
+    let live = draft;
     setAsking(true);
     setError("");
+    setQuestion("");
+    setConversation(draft);
     try {
-      const next = conversation
-        ? await api.addMessage(spaceId, conversation.id, text)
-        : await api.startConversation(spaceId, text);
+      const onEvent = (ev: AskEvent) => {
+        if (token !== gen.current || spaceIdRef.current !== spaceId) return;
+        live = applyAskEvent(live, ev);
+        setConversation(live);
+      };
+      const next = previous
+        ? await api.addMessage(spaceId, previous.id, text, onEvent)
+        : await api.startConversation(spaceId, text, onEvent);
       if (token !== gen.current || spaceIdRef.current !== spaceId) return;
       loadedId.current = next.id;
       setConversation(next);
-      setQuestion("");
       onConversationId(next.id);
       onListDirty();
     } catch (err) {
       if (token !== gen.current || spaceIdRef.current !== spaceId) return;
+      setConversation(previous);
       setError(err instanceof Error ? err.message : "提问失败");
     } finally {
       if (token === gen.current) setAsking(false);
@@ -118,36 +129,33 @@ export function Chat({
       {space ? (
         <>
           <div className="chat-log" ref={logRef}>
-            {conversation
-              ? conversation.messages.map((m) => (
-                  <div key={m.id} className={"chat-msg " + m.role}>
-                    <div className="chat-role">{m.role === "user" ? "问" : "答"}</div>
-                    <div className="chat-body">{m.content}</div>
-                    {m.role === "assistant" && m.sources && m.sources.length > 0 ? (
-                      <ul className="chat-sources">
-                        {m.sources.map((src, i) => (
-                          <li key={m.id + "-" + i}>
-                            {src.doc_id && !src.deleted ? (
-                              <button type="button" className="source" onClick={() => onSource(src)}>
-                                <SourceLabel src={src} />
-                              </button>
-                            ) : (
-                              <div className="source">
-                                <SourceLabel src={src} />
-                              </div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </div>
-                ))
-              : asking
-                ? null
-                : (
-                <p className="empty">在当前空间提问，只根据这个空间的文档作答</p>
-              )}
-            {asking ? <p className="meta">生成中</p> : null}
+            {conversation ? (
+              conversation.messages.map((m) => (
+                <div key={m.id} className={"chat-msg " + m.role}>
+                  <div className="chat-role">{m.role === "user" ? "问" : "答"}</div>
+                  <div className="chat-body">{m.content}</div>
+                  {m.role === "assistant" && m.sources && m.sources.length > 0 ? (
+                    <ul className="chat-sources">
+                      {m.sources.map((src, i) => (
+                        <li key={m.id + "-" + i}>
+                          {src.doc_id && !src.deleted ? (
+                            <button type="button" className="source" onClick={() => onSource(src)}>
+                              <SourceLabel src={src} />
+                            </button>
+                          ) : (
+                            <div className="source">
+                              <SourceLabel src={src} />
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ))
+            ) : (
+              <p className="empty">在当前空间提问，只根据这个空间的文档作答</p>
+            )}
           </div>
           {error ? <p className="error chat-err">{error}</p> : null}
           <form className="chat-ask" onSubmit={onSubmit}>
@@ -170,6 +178,42 @@ export function Chat({
       )}
     </main>
   );
+}
+
+function draftTurn(existing: ConversationDetail | null, question: string): ConversationDetail {
+  const now = new Date().toISOString();
+  const user: ChatMessage = {
+    id: "draft-user",
+    role: "user",
+    content: question,
+    sources: null,
+    created_at: now,
+  };
+  const assistant: ChatMessage = {
+    id: "draft-assistant",
+    role: "assistant",
+    content: "",
+    sources: [],
+    created_at: now,
+  };
+  if (existing) {
+    return { ...existing, messages: [...existing.messages, user, assistant] };
+  }
+  const title = question.length <= 80 ? question : question.slice(0, 80);
+  return { id: "draft", title, created_at: now, updated_at: now, messages: [user, assistant] };
+}
+
+function applyAskEvent(cur: ConversationDetail, event: AskEvent): ConversationDetail {
+  if (event.type === "done") return event.conversation;
+  const last = cur.messages[cur.messages.length - 1];
+  if (!last || last.role !== "assistant") return cur;
+  const nextLast =
+    event.type === "token"
+      ? { ...last, content: last.content + event.text }
+      : event.type === "sources"
+        ? { ...last, sources: event.sources }
+        : last;
+  return { ...cur, messages: cur.messages.slice(0, -1).concat(nextLast) };
 }
 
 function SourceLabel({ src }: { src: Source }) {

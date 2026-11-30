@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import AsyncIterator
 from typing import Any
 
 import numpy as np
 from lightrag import LightRAG, QueryParam
 from lightrag.base import BaseVectorStorage
 from lightrag.llm.openai import openai_complete_if_cache, openai_embed
+from lightrag.rerank import ali_rerank
 from lightrag.utils import wrap_embedding_func_with_attrs
 
 from app.config import REPO_ROOT, settings
@@ -18,6 +20,8 @@ from app.parse.page_anchor import split_page_anchor
 logger = logging.getLogger(__name__)
 
 WORKING_DIR = REPO_ROOT / "data" / "lightrag_cache"
+# 实测 qwen3.7-text-rerank：上市正文约 0.98，同公司治理/公益约 0.28–0.50，无关约 0.001。
+MIN_RERANK_SCORE = 0.5
 
 _lock = asyncio.Lock()
 _instances: dict[str, LightRAG] = {}
@@ -44,11 +48,13 @@ def _require_models() -> None:
         raise RuntimeError(missing)
 
 
-async def _llm(prompt, system_prompt=None, history_messages=None, **kwargs) -> str:
+async def _llm(prompt, system_prompt=None, history_messages=None, **kwargs) -> Any:
+    # LightRAG kg_query 会传 enable_cot=True，流式时把推理打进 <think>。产品不展示思考过程。
     _require_models()
     if history_messages is None:
         history_messages = []
-    return await openai_complete_if_cache(
+    kwargs["enable_cot"] = False
+    result = await openai_complete_if_cache(
         settings.llm_model,
         prompt,
         system_prompt=system_prompt,
@@ -57,6 +63,9 @@ async def _llm(prompt, system_prompt=None, history_messages=None, **kwargs) -> s
         base_url=settings.llm_base_url,
         **kwargs,
     )
+    if isinstance(result, str):
+        return strip_think(result)
+    return _visible_tokens(result)
 
 
 @wrap_embedding_func_with_attrs(
@@ -72,6 +81,24 @@ async def _embed(texts: list[str]) -> np.ndarray:
         api_key=settings.embedding_api_key,
         base_url=settings.embedding_base_url,
         embedding_dim=settings.embedding_dim,
+    )
+
+
+async def _rerank(
+    query: str,
+    documents: list[str],
+    top_n: int | None = None,
+    **_kwargs: Any,
+) -> list[dict[str, Any]]:
+    if not documents:
+        return []
+    return await ali_rerank(
+        query=query,
+        documents=documents,
+        top_n=top_n,
+        api_key=settings.rerank_api_key,
+        model=settings.rerank_model,
+        base_url=settings.rerank_base_url,
     )
 
 
@@ -98,6 +125,8 @@ async def get_rag(workspace: str) -> LightRAG:
             llm_model_name=settings.llm_model,
             llm_model_func=_llm,
             embedding_func=_embed,
+            rerank_model_func=_rerank,
+            min_rerank_score=MIN_RERANK_SCORE,
             kv_storage="PGKVStorage",
             vector_storage="PGVectorStorage",
             graph_storage="PGTableGraphStorage",
@@ -124,13 +153,21 @@ async def insert_texts(workspace: str, texts: list[str], file_paths: list[str]) 
     return await rag.ainsert(texts, file_paths=file_paths)
 
 
-async def mix_query(workspace: str, question: str) -> dict[str, Any]:
+async def mix_query(
+    workspace: str,
+    question: str,
+    conversation_history: list[dict[str, str]],
+) -> dict[str, Any]:
+    # 第 2 次 LLM 开流式。history 只进生成，不进抽关键词和检索。
     rag = await get_rag(workspace)
     result = await rag.aquery_llm(
         question,
         param=QueryParam(
             mode="mix",
-            enable_rerank=False,
+            enable_rerank=True,
+            chunk_top_k=20,
+            stream=True,
+            conversation_history=conversation_history,
             user_prompt="若检索到的资料不足以回答问题，回答必须且只能是：知识库中未找到",
         ),
     )
@@ -138,7 +175,8 @@ async def mix_query(workspace: str, question: str) -> dict[str, Any]:
     llm = result.get("llm_response") or {}
     return {
         "status": result.get("status"),
-        "answer": llm.get("content", ""),
+        "answer": llm.get("content") or "",
+        "tokens": llm.get("response_iterator"),
         "references": data.get("references") or [],
         "chunks": [
             {
@@ -167,6 +205,90 @@ async def mix_query(workspace: str, question: str) -> dict[str, Any]:
         ],
         "metadata": result.get("metadata") or {},
     }
+
+
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+
+
+class _ThinkStripper:
+    """按块去掉 <think>...</think>，块边界上的半截标签先留着。"""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._in_think = False
+
+    def feed(self, piece: str) -> str:
+        self._buf += piece
+        out: list[str] = []
+        while self._buf:
+            if self._in_think:
+                end = self._buf.find(_THINK_CLOSE)
+                if end == -1:
+                    self._buf = _tag_prefix(self._buf, _THINK_CLOSE)
+                    break
+                self._buf = self._buf[end + len(_THINK_CLOSE) :]
+                self._in_think = False
+                continue
+            start = self._buf.find(_THINK_OPEN)
+            if start == -1:
+                hold = _tag_prefix(self._buf, _THINK_OPEN)
+                visible = self._buf[: len(self._buf) - len(hold)]
+                self._buf = hold
+                if visible:
+                    out.append(visible)
+                break
+            if start:
+                out.append(self._buf[:start])
+            self._buf = self._buf[start + len(_THINK_OPEN) :]
+            self._in_think = True
+        return "".join(out)
+
+    def close(self) -> str:
+        if self._in_think:
+            self._buf = ""
+            return ""
+        leftover = self._buf
+        self._buf = ""
+        return leftover
+
+
+def _tag_prefix(text: str, tag: str) -> str:
+    limit = min(len(text), len(tag) - 1)
+    for n in range(limit, 0, -1):
+        if tag.startswith(text[-n:]):
+            return text[-n:]
+    return ""
+
+
+def strip_think(text: str) -> str:
+    stripper = _ThinkStripper()
+    return stripper.feed(text) + stripper.close()
+
+
+async def _visible_tokens(tokens: Any) -> AsyncIterator[str]:
+    stripper = _ThinkStripper()
+    async for piece in tokens:
+        if not piece:
+            continue
+        visible = stripper.feed(piece if isinstance(piece, str) else str(piece))
+        if visible:
+            yield visible
+    tail = stripper.close()
+    if tail:
+        yield tail
+
+
+async def drain_tokens(tokens: Any) -> str:
+    """把流式迭代器收成完整字符串。tokens 为 None 时返回空串。"""
+    if tokens is None:
+        return ""
+    parts: list[str] = []
+    async for piece in tokens:
+        if not piece:
+            continue
+        parts.append(piece if isinstance(piece, str) else str(piece))
+    return "".join(parts)
 
 
 _DOC_PAGE_SIZE = 200

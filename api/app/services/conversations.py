@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from typing import Any
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -55,20 +58,15 @@ def sources_from_chunks(chunks: list[dict], filename_to_id: dict[str, str]) -> l
     return sources
 
 
-async def _answer(
-    workspace: str, filename_to_id: dict[str, str], has_ready: bool, question: str
-) -> tuple[str, list[dict]]:
-    if not has_ready:
-        return NOT_FOUND_TEXT, []
-    try:
-        result = await mix_query(workspace, question)
-    except Exception as exc:
-        raise InternalError(str(exc)) from exc
-    sources = sources_from_chunks(result.get("chunks") or [], filename_to_id)
-    answer = (result.get("answer") or "").strip()
-    if not sources or answer == NOT_FOUND_TEXT:
-        return NOT_FOUND_TEXT, []
-    return answer, sources
+def _history_from(messages: list[Message]) -> list[dict[str, str]]:
+    return [{"role": row.role, "content": row.content} for row in messages]
+
+
+async def _iter_token_text(tokens: Any) -> AsyncIterator[str]:
+    async for piece in tokens:
+        if not piece:
+            continue
+        yield piece if isinstance(piece, str) else str(piece)
 
 
 async def _ask_context(db: AsyncSession, space_id: str) -> tuple[str, dict[str, str], bool]:
@@ -107,35 +105,97 @@ async def get_conversation(
     return conv, messages
 
 
-async def start_conversation(
-    db: AsyncSession, space_id: str, account_id: str, question: str
+async def _persist_turn(
+    db: AsyncSession,
+    *,
+    space_id: str,
+    account_id: str,
+    conv: Conversation | None,
+    question: str,
+    answer: str,
+    sources: list[dict],
 ) -> tuple[Conversation, list[Message]]:
-    question = _question(question)
-    workspace, filename_to_id, has_ready = await _ask_context(db, space_id)
-    answer, sources = await _answer(workspace, filename_to_id, has_ready, question)
-    conv = await conversations_repo.insert_new(
-        db,
-        space_id=space_id,
-        account_id=account_id,
-        title=_title_from(question),
-        question=question,
-        answer=answer,
-        sources=sources,
-    )
+    if conv is None:
+        conv = await conversations_repo.insert_new(
+            db,
+            space_id=space_id,
+            account_id=account_id,
+            title=_title_from(question),
+            question=question,
+            answer=answer,
+            sources=sources,
+        )
+    else:
+        await conversations_repo.add_turn(
+            db, conv, question=question, answer=answer, sources=sources
+        )
     messages = await conversations_repo.list_messages(db, conv.id)
     return conv, messages
 
 
-async def add_message(
-    db: AsyncSession, space_id: str, conversation_id: str, question: str
-) -> tuple[Conversation, list[Message]]:
+async def stream_turn(
+    db: AsyncSession,
+    space_id: str,
+    account_id: str,
+    question: str,
+    conversation_id: str | None,
+) -> AsyncIterator[dict]:
+    """产出 sources / token / done。流结束后才落库，中途失败不写这一轮。"""
     question = _question(question)
-    conv = await conversations_repo.get(db, conversation_id)
-    if conv is None or conv.space_id != space_id:
-        await get_space(db, space_id)
-        raise NotFoundError("对话不存在")
     workspace, filename_to_id, has_ready = await _ask_context(db, space_id)
-    answer, sources = await _answer(workspace, filename_to_id, has_ready, question)
-    await conversations_repo.add_turn(db, conv, question=question, answer=answer, sources=sources)
-    messages = await conversations_repo.list_messages(db, conv.id)
-    return conv, messages
+
+    conv: Conversation | None = None
+    history: list[dict[str, str]] = []
+    if conversation_id:
+        conv = await conversations_repo.get(db, conversation_id)
+        if conv is None or conv.space_id != space_id:
+            await get_space(db, space_id)
+            raise NotFoundError("对话不存在")
+        history = _history_from(await conversations_repo.list_messages(db, conv.id))
+
+    async def finish(answer: str, sources: list[dict]) -> dict:
+        saved, messages = await _persist_turn(
+            db,
+            space_id=space_id,
+            account_id=account_id,
+            conv=conv,
+            question=question,
+            answer=answer,
+            sources=sources,
+        )
+        return {"type": "done", "conv": saved, "messages": messages}
+
+    if not has_ready:
+        yield {"type": "token", "text": NOT_FOUND_TEXT}
+        yield await finish(NOT_FOUND_TEXT, [])
+        return
+
+    try:
+        result = await mix_query(workspace, question, conversation_history=history)
+    except Exception as exc:
+        raise InternalError(str(exc)) from exc
+
+    sources = sources_from_chunks(result.get("chunks") or [], filename_to_id)
+    if not sources:
+        yield {"type": "token", "text": NOT_FOUND_TEXT}
+        yield await finish(NOT_FOUND_TEXT, [])
+        return
+
+    yield {"type": "sources", "sources": sources}
+
+    parts: list[str] = []
+    tokens = result.get("tokens")
+    if tokens is not None:
+        async for text in _iter_token_text(tokens):
+            parts.append(text)
+            yield {"type": "token", "text": text}
+        answer = "".join(parts).strip()
+    else:
+        answer = (result.get("answer") or "").strip()
+        if answer:
+            yield {"type": "token", "text": answer}
+
+    if not answer or answer == NOT_FOUND_TEXT:
+        yield await finish(NOT_FOUND_TEXT, [])
+        return
+    yield await finish(answer, sources)

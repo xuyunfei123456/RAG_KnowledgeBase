@@ -36,3 +36,9 @@ export type Conversation = {
 export type ConversationDetail = Conversation & {
   messages: ChatMessage[];
 };
+
+export type AskEvent =
+  | { type: "sources"; sources: Source[] }
+  | { type: "token"; text: string }
+  | { type: "done"; conversation: ConversationDetail }
+  | { type: "error"; detail: string };

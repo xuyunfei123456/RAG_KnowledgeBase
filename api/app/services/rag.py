@@ -3,7 +3,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.lightrag.engine import insert_text, mix_query
+from app.lightrag.engine import drain_tokens, insert_text, mix_query
 from app.repositories import health as health_repo
 from app.services.errors import InternalError, NotConfiguredError
 
@@ -43,6 +43,11 @@ async def health(db: AsyncSession) -> dict[str, Any]:
             "base_url": settings.embedding_base_url,
             "dim": settings.embedding_dim,
         },
+        "rerank": {
+            "configured": settings.rerank_ready,
+            "model": settings.rerank_model,
+            "base_url": settings.rerank_base_url,
+        },
     }
 
 
@@ -57,6 +62,11 @@ async def insert(workspace: str, text: str, file_path: str | None) -> str:
 async def query(workspace: str, question: str) -> dict[str, Any]:
     _require_models()
     try:
-        return await mix_query(workspace, question)
+        result = await mix_query(workspace, question, conversation_history=[])
     except Exception as exc:
         raise InternalError(str(exc)) from exc
+    tokens = result.pop("tokens", None)
+    streamed = await drain_tokens(tokens)
+    if streamed:
+        result["answer"] = streamed
+    return result

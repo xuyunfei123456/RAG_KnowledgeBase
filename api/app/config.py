@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     embedding_model: str = ""
     embedding_dim: int = 1024
 
+    # Rerank：和 embedding 同一家，接口是 DashScope text-rerank，不是 OpenAI 兼容。
+    rerank_api_key: str = ""
+    rerank_base_url: str = (
+        "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/rerank/text-rerank/text-rerank"
+    )
+    rerank_model: str = "qwen3.7-text-rerank"
+
     # 本机 MinerU api-server。不要把 mineru 包装进本仓库。
     mineru_api_url: str = "http://127.0.0.1:8001"
     mineru_tier: str = "flash"
@@ -69,8 +76,17 @@ class Settings(BaseSettings):
 
     @computed_field
     @property
+    def rerank_ready(self) -> bool:
+        return bool(
+            self.rerank_api_key.strip()
+            and self.rerank_base_url.strip()
+            and self.rerank_model.strip()
+        )
+
+    @computed_field
+    @property
     def models_ready(self) -> bool:
-        return self.llm_ready and self.embedding_ready
+        return self.llm_ready and self.embedding_ready and self.rerank_ready
 
     def missing_model_config(self) -> str | None:
         missing: list[str] = []
@@ -78,6 +94,8 @@ class Settings(BaseSettings):
             missing.append("LLM_API_KEY / LLM_BASE_URL / LLM_MODEL")
         if not self.embedding_ready:
             missing.append("EMBEDDING_API_KEY / EMBEDDING_BASE_URL / EMBEDDING_MODEL")
+        if not self.rerank_ready:
+            missing.append("RERANK_API_KEY / RERANK_BASE_URL / RERANK_MODEL")
         if not missing:
             return None
         return "未配置 " + "；以及 ".join(missing)

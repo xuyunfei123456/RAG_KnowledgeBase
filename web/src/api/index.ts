@@ -1,5 +1,6 @@
 export type {
   Account,
+  AskEvent,
   ChatMessage,
   Conversation,
   ConversationDetail,
