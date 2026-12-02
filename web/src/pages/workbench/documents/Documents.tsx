@@ -1,6 +1,7 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
-import * as api from "../../api";
-import type { Document, Space } from "../../api";
+import * as api from "@/api";
+import type { Document, Space } from "@/api";
+import { ConfirmDialog } from "@/components/composites/ConfirmDialog/ConfirmDialog";
 
 function statusLabel(status: api.DocStatus): string {
   if (status === "processing") return "处理中";
@@ -14,15 +15,22 @@ function allowedFile(name: string): boolean {
 
 export function Documents({
   space,
+  stamp = 0,
+  selectedDocId = null,
+  onSelectDoc,
   onDocumentsChanged,
 }: {
   space: Space | null;
+  stamp?: number;
+  selectedDocId?: string | null;
+  onSelectDoc?: (id: string | null) => void;
   onDocumentsChanged: () => void;
 }) {
   const [docs, setDocs] = useState<Document[]>([]);
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
   const [deletingId, setDeletingId] = useState("");
+  const [pendingDoc, setPendingDoc] = useState<Document | null>(null);
   const [replacingId, setReplacingId] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const replaceInput = useRef<HTMLInputElement>(null);
@@ -50,7 +58,7 @@ export function Documents({
     return () => {
       cancelled = true;
     };
-  }, [space?.id]);
+  }, [space?.id, stamp]);
 
   useEffect(() => {
     if (!space || !processing) return;
@@ -74,6 +82,7 @@ export function Documents({
     try {
       const doc = await api.uploadDocument(space.id, file);
       setDocs((xs) => [doc, ...xs]);
+      onDocumentsChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "上传失败");
     } finally {
@@ -110,15 +119,16 @@ export function Documents({
     }
   }
 
-  async function onDelete(doc: Document) {
-    if (!space || busy || doc.status === "processing") return;
-    if (!window.confirm("确定删除「" + doc.filename + "」？")) return;
+  async function confirmDelete() {
+    const doc = pendingDoc;
+    if (!space || !doc || busy || doc.status === "processing") return;
     setDeletingId(doc.id);
     setError("");
     try {
       await api.deleteDocument(space.id, doc.id);
       setDocs((xs) => xs.filter((d) => d.id !== doc.id));
       onDocumentsChanged();
+      setPendingDoc(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "删除失败");
     } finally {
@@ -132,8 +142,7 @@ export function Documents({
   }
 
   return (
-    <aside className="col">
-      <div className="col-h">文档</div>
+    <div className="pane">
       {space ? (
         <>
           <div className="inline">
@@ -161,13 +170,25 @@ export function Documents({
             </button>
           </div>
           {error ? <p className="error doc-err">{error}</p> : null}
-          <ul className="list">
+          <ul className="list pane-body">
             {docs.map((d) => (
-              <li key={d.id} className="doc-item">
-                <div className="doc-name">{d.filename}</div>
+              <li key={d.id} className={d.id === selectedDocId ? "doc-item selected" : "doc-item"}>
+                <div className="doc-name" title={d.filename}>
+                  {d.filename}
+                </div>
                 {d.status === "failed" && d.error_msg ? <p className="error doc-err">{d.error_msg}</p> : null}
                 <div className="doc-meta">
                   <span className={"doc-st " + d.status}>{statusLabel(d.status)}</span>
+                  {onSelectDoc ? (
+                    <button
+                      type="button"
+                      className={d.id === selectedDocId ? "ghost on" : "ghost"}
+                      disabled={d.status !== "ready"}
+                      onClick={() => onSelectDoc(d.id === selectedDocId ? null : d.id)}
+                    >
+                      {d.id === selectedDocId ? "已选中" : "选中"}
+                    </button>
+                  ) : null}
                   <button type="button" className="ghost" onClick={() => onOpen(d)}>
                     打开原文
                   </button>
@@ -183,7 +204,7 @@ export function Documents({
                     type="button"
                     className="ghost"
                     disabled={busy || d.status === "processing"}
-                    onClick={() => onDelete(d)}
+                    onClick={() => setPendingDoc(d)}
                   >
                     {deletingId === d.id ? "删除中" : "删除"}
                   </button>
@@ -192,10 +213,18 @@ export function Documents({
             ))}
           </ul>
           {docs.length === 0 ? <p className="empty">还没有文档</p> : null}
+          <ConfirmDialog
+            open={pendingDoc !== null}
+            title="删除文档"
+            description={pendingDoc ? "确定删除「" + pendingDoc.filename + "」？" : ""}
+            pending={Boolean(deletingId)}
+            onConfirm={confirmDelete}
+            onCancel={() => { if (!deletingId) setPendingDoc(null); }}
+          />
         </>
       ) : (
         <p className="empty">先创建一个知识空间</p>
       )}
-    </aside>
+    </div>
   );
 }

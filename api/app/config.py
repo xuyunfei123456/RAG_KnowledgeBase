@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     mineru_tier: str = "flash"
     mineru_ocr_mode: str = "txt"
 
+    # 分流器：低于此置信走 LLM 五选一。
+    router_confidence_threshold: float = 0.45
+
+    # 业务库。空字符串表示未登记。不要把连接串送到前端。
+    biz_sales_url: str = ""
+    biz_inventory_url: str = ""
+
     @computed_field
     @property
     def postgres(self) -> dict[str, str]:

@@ -14,6 +14,16 @@ async def startup() -> None:
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(
+            text(
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS latest_question_type VARCHAR(32)"
+            )
+        )
+        await conn.execute(
+            text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS question_type VARCHAR(32)")
+        )
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS data_evidence JSONB"))
+        await conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS compare JSONB"))
     async with SessionLocal() as db:
         await ensure_bootstrap_account(db)
     await get_rag("probe")

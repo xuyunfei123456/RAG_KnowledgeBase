@@ -1,11 +1,13 @@
 import { FormEvent, useEffect, useState } from "react";
-import * as api from "../../api";
-import type { Space } from "../../api";
-import { AccountDrawer } from "./AccountDrawer";
-import { Chat } from "./Chat";
-import { Conversations } from "./Conversations";
-import { Documents } from "./Documents";
-import { Spaces } from "./Spaces";
+import * as api from "@/api";
+import type { Space } from "@/api";
+import { BizDbPicker } from "@/components/business/BizDbPicker/BizDbPicker";
+import { Button } from "@/components/basics/Button/Button";
+import { ConfirmDialog } from "@/components/composites/ConfirmDialog/ConfirmDialog";
+import { AccountDrawer } from "./account/AccountDrawer";
+import { WorkColumn } from "./column/WorkColumn";
+import { Conversations } from "./conversations/Conversations";
+import { Spaces } from "./spaces/Spaces";
 
 export function Workbench({
   account,
@@ -21,10 +23,13 @@ export function Workbench({
   const [showAccount, setShowAccount] = useState(false);
   const [creatingSpace, setCreatingSpace] = useState(false);
   const [deletingSpaceId, setDeletingSpaceId] = useState("");
+  const [spaceToDelete, setSpaceToDelete] = useState<Space | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [convStamp, setConvStamp] = useState(0);
   const [docStamp, setDocStamp] = useState(0);
+  const [bizDbs, setBizDbs] = useState<api.BizDb[]>([]);
+  const [currentBizDbId, setCurrentBizDbId] = useState<string | null>(null);
 
   function selectSpace(space: Space | null) {
     setCurrent(space);
@@ -43,6 +48,22 @@ export function Workbench({
 
   useEffect(() => {
     reload().catch((err) => setSpaceError(err instanceof Error ? err.message : "加载失败"));
+  }, []);
+
+  useEffect(() => {
+    api
+      .listBizDbs()
+      .then((list) => {
+        setBizDbs(list);
+        setCurrentBizDbId((prev) => {
+          if (prev && list.some((d) => d.id === prev)) return prev;
+          return list[0]?.id ?? null;
+        });
+      })
+      .catch(() => {
+        setBizDbs([]);
+        setCurrentBizDbId(null);
+      });
   }, []);
 
   async function addSpace(e: FormEvent) {
@@ -64,11 +85,9 @@ export function Workbench({
     }
   }
 
-  async function onDeleteSpace(space: Space) {
-    if (deletingSpaceId) return;
-    if (!window.confirm("确定删除知识空间「" + space.name + "」？该空间下的文档也会被删掉。")) {
-      return;
-    }
+  async function confirmDeleteSpace() {
+    const space = spaceToDelete;
+    if (!space || deletingSpaceId) return;
     setDeletingSpaceId(space.id);
     setSpaceError("");
     try {
@@ -76,6 +95,7 @@ export function Workbench({
       const next = spaces.filter((s) => s.id !== space.id);
       setSpaces(next);
       if (current?.id === space.id) selectSpace(next[0] ?? null);
+      setSpaceToDelete(null);
     } catch (err) {
       setSpaceError(err instanceof Error ? err.message : "删除失败");
     } finally {
@@ -99,13 +119,14 @@ export function Workbench({
       <header className="topbar">
         <span className="brand">知识库</span>
         <span className="top-right">
-          <button type="button" className="ghost" onClick={() => setShowAccount((v) => !v)}>
+          <BizDbPicker dbs={bizDbs} currentId={currentBizDbId} onChange={setCurrentBizDbId} />
+          <Button variant="ghost" size="sm" onClick={() => setShowAccount((v) => !v)}>
             开通账号
-          </button>
+          </Button>
           <span className="who">{account.username}</span>
-          <button type="button" className="ghost" disabled={loggingOut} onClick={logout}>
+          <Button variant="ghost" size="sm" disabled={loggingOut} onClick={logout}>
             {loggingOut ? "退出中" : "退出"}
-          </button>
+          </Button>
         </span>
       </header>
       <div className="cols">
@@ -119,24 +140,38 @@ export function Workbench({
           onNameChange={setSpaceName}
           onCreate={addSpace}
           onSelect={selectSpace}
-          onDelete={onDeleteSpace}
+          onDelete={setSpaceToDelete}
         />
         <Conversations
           space={current}
           currentId={conversationId}
           stamp={convStamp}
           onSelect={setConversationId}
+          onNew={() => setConversationId(null)}
         />
-        <Chat
+        <WorkColumn
           space={current}
           conversationId={conversationId}
           docStamp={docStamp}
+          currentBizDbId={currentBizDbId}
           onConversationId={setConversationId}
           onListDirty={() => setConvStamp((n) => n + 1)}
+          onDocumentsChanged={() => setDocStamp((n) => n + 1)}
         />
-        <Documents space={current} onDocumentsChanged={() => setDocStamp((n) => n + 1)} />
       </div>
       {showAccount ? <AccountDrawer /> : null}
+      <ConfirmDialog
+        open={spaceToDelete !== null}
+        title="删除知识空间"
+        description={
+          spaceToDelete
+            ? "确定删除知识空间「" + spaceToDelete.name + "」？该空间下的文档也会被删掉。"
+            : ""
+        }
+        pending={Boolean(deletingSpaceId)}
+        onConfirm={confirmDeleteSpace}
+        onCancel={() => { if (!deletingSpaceId) setSpaceToDelete(null); }}
+      />
     </div>
   );
 }

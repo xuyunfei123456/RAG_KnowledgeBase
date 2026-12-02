@@ -1,5 +1,7 @@
 import { FormEvent } from "react";
-import type { Space } from "../../api";
+import type { Space } from "@/api";
+import { Button } from "@/components/basics/Button/Button";
+import { Input } from "@/components/basics/Input/Input";
 
 export function Spaces({
   spaces,
@@ -28,15 +30,15 @@ export function Spaces({
     <aside className="col space-col">
       <div className="col-h">知识空间</div>
       <form className="inline" onSubmit={onCreate}>
-        <input
+        <Input
           value={spaceName}
           onChange={(e) => onNameChange(e.target.value)}
           placeholder="新空间名称"
           disabled={creating}
         />
-        <button type="submit" className="primary" disabled={creating}>
+        <Button type="submit" variant="secondary" size="sm" disabled={creating}>
           {creating ? "创建中" : "创建"}
-        </button>
+        </Button>
       </form>
       {error ? <p className="error space-err">{error}</p> : null}
       <ul className="list">
@@ -49,14 +51,14 @@ export function Spaces({
             >
               {s.name}
             </button>
-            <button
-              type="button"
-              className="ghost"
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={deletingId === s.id}
               onClick={() => onDelete(s)}
             >
               {deletingId === s.id ? "删除中" : "删除"}
-            </button>
+            </Button>
           </li>
         ))}
       </ul>

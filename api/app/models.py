@@ -67,6 +67,8 @@ class Conversation(Base):
         String(32), ForeignKey("accounts.id"), nullable=False, index=True
     )
     title: Mapped[str] = mapped_column(String(80), nullable=False)
+    # 最近一问的问题类型，对话列表展示用。
+    latest_question_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -83,6 +85,12 @@ class Message(Base):
     # user / assistant
     role: Mapped[str] = mapped_column(String(16), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    # 助手消息：五种问题类型之一。用户消息为空。
+    question_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 助手消息的来源标注：[{filename, snippet, doc_id, page}, ...]。用户消息为空。
     sources: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
+    # 助手消息的数据依据：{sql, columns, rows, executed}。用户消息为空。
+    data_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # 对比工作面：{sql_leg, doc_leg, conclusion}。其他类型为空。
+    compare: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

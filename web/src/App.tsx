@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import * as api from "./api";
-import { LoginPage } from "./pages/Login";
+import { LoginPage } from "./pages/login";
 import { Workbench } from "./pages/workbench";
 
 export function App() {

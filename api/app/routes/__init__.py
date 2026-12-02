@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from app.routes import auth, conversations, documents, rag, spaces
+from app.routes import auth, biz_dbs, conversations, documents, graph, rag, spaces
 from app.services.errors import (
     AuthError,
     ConflictError,
@@ -16,8 +16,10 @@ from app.services.errors import (
 def mount(app: FastAPI) -> None:
     _map_errors(app)
     app.include_router(auth.router)
+    app.include_router(biz_dbs.router)
     app.include_router(spaces.router)
     app.include_router(documents.router)
+    app.include_router(graph.router)
     app.include_router(conversations.router)
     app.include_router(rag.router)
 

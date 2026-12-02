@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, delete, select
+from sqlalchemy import case, delete as sql_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Conversation, Message, new_id
@@ -58,8 +58,17 @@ async def insert_new(
     question: str,
     answer: str,
     sources: list[dict],
+    question_type: str,
+    data_evidence: dict | None = None,
+    compare: dict | None = None,
 ) -> Conversation:
-    conv = Conversation(id=new_id(), space_id=space_id, account_id=account_id, title=title)
+    conv = Conversation(
+        id=new_id(),
+        space_id=space_id,
+        account_id=account_id,
+        title=title,
+        latest_question_type=question_type,
+    )
     asked, answered = _turn_times()
     db.add(conv)
     db.add(
@@ -79,6 +88,9 @@ async def insert_new(
             role="assistant",
             content=answer,
             sources=sources,
+            question_type=question_type,
+            data_evidence=data_evidence,
+            compare=compare,
             created_at=answered,
         )
     )
@@ -94,9 +106,13 @@ async def add_turn(
     question: str,
     answer: str,
     sources: list[dict],
+    question_type: str,
+    data_evidence: dict | None = None,
+    compare: dict | None = None,
 ) -> None:
     asked, answered = _turn_times()
     conv.updated_at = answered
+    conv.latest_question_type = question_type
     db.add(
         Message(
             id=new_id(),
@@ -114,11 +130,22 @@ async def add_turn(
             role="assistant",
             content=answer,
             sources=sources,
+            question_type=question_type,
+            data_evidence=data_evidence,
+            compare=compare,
             created_at=answered,
         )
     )
     await db.commit()
     await db.refresh(conv)
+
+
+async def delete(db: AsyncSession, conv: Conversation) -> None:
+    # 消息外键没有 cascade，必须先清子表再删对话，否则 flush 会先删父表。
+    await db.execute(sql_delete(Message).where(Message.conversation_id == conv.id))
+    await db.flush()
+    await db.delete(conv)
+    await db.commit()
 
 
 async def delete_in_space(db: AsyncSession, space_id: str) -> None:
@@ -127,5 +154,5 @@ async def delete_in_space(db: AsyncSession, space_id: str) -> None:
     )
     if not conv_ids:
         return
-    await db.execute(delete(Message).where(Message.conversation_id.in_(conv_ids)))
-    await db.execute(delete(Conversation).where(Conversation.id.in_(conv_ids)))
+    await db.execute(sql_delete(Message).where(Message.conversation_id.in_(conv_ids)))
+    await db.execute(sql_delete(Conversation).where(Conversation.id.in_(conv_ids)))

@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import * as api from "../../api";
+import * as api from "@/api";
 
 export function AccountDrawer() {
   const [newUser, setNewUser] = useState("");

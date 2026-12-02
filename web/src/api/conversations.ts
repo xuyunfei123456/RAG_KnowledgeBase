@@ -5,6 +5,12 @@ export function listConversations(spaceId: string) {
   return parse<Conversation[]>(awaitable(`/api/spaces/${spaceId}/conversations`));
 }
 
+export function deleteConversation(spaceId: string, conversationId: string) {
+  return parse<{ ok: boolean }>(
+    awaitable(`/api/spaces/${spaceId}/conversations/${conversationId}`, { method: "DELETE" }),
+  );
+}
+
 export function getConversation(spaceId: string, conversationId: string) {
   return parse<ConversationDetail>(
     awaitable(`/api/spaces/${spaceId}/conversations/${conversationId}`),
@@ -15,8 +21,10 @@ export function startConversation(
   spaceId: string,
   question: string,
   onEvent: (event: AskEvent) => void,
+  currentBizDbId?: string | null,
+  selectedDocId?: string | null,
 ) {
-  return ask(spaceId, "", question, onEvent);
+  return ask(spaceId, "", question, onEvent, currentBizDbId, selectedDocId);
 }
 
 export function addMessage(
@@ -24,8 +32,10 @@ export function addMessage(
   conversationId: string,
   question: string,
   onEvent: (event: AskEvent) => void,
+  currentBizDbId?: string | null,
+  selectedDocId?: string | null,
 ) {
-  return ask(spaceId, `/${conversationId}/messages`, question, onEvent);
+  return ask(spaceId, `/${conversationId}/messages`, question, onEvent, currentBizDbId, selectedDocId);
 }
 
 async function ask(
@@ -33,12 +43,18 @@ async function ask(
   path: string,
   question: string,
   onEvent: (event: AskEvent) => void,
+  currentBizDbId?: string | null,
+  selectedDocId?: string | null,
 ): Promise<ConversationDetail> {
   const res = await awaitable(`/api/spaces/${spaceId}/conversations${path}`, {
     method: "POST",
     cache: "no-store",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({
+      question,
+      current_biz_db_id: currentBizDbId ?? null,
+      selected_doc_id: selectedDocId ?? null,
+    }),
   });
   if (res.status === 401) throw new Error("未登录");
   if (!res.ok) {

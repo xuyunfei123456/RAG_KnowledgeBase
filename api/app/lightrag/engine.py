@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import numpy as np
@@ -157,6 +157,7 @@ async def mix_query(
     workspace: str,
     question: str,
     conversation_history: list[dict[str, str]],
+    progress_callback: Callable[[str], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     # 第 2 次 LLM 开流式。history 只进生成，不进抽关键词和检索。
     rag = await get_rag(workspace)
@@ -165,11 +166,13 @@ async def mix_query(
         param=QueryParam(
             mode="mix",
             enable_rerank=True,
+            top_k=10,  # 实体/关系 ANN 宽度，不是扫全图
             chunk_top_k=20,
             stream=True,
             conversation_history=conversation_history,
             user_prompt="若检索到的资料不足以回答问题，回答必须且只能是：知识库中未找到",
         ),
+        progress_callback=progress_callback,
     )
     data = result.get("data") or {}
     llm = result.get("llm_response") or {}
@@ -204,6 +207,99 @@ async def mix_query(
             for r in (data.get("relationships") or [])
         ],
         "metadata": result.get("metadata") or {},
+    }
+
+
+_DOC_THESIS_SYS = (
+    "你在概括一份文档的主旨。只用下面资料里的代表段落。"
+    "不要把核心思想说成印在某一页上。"
+    "资料不足以回答时，回答必须且只能是：知识库中未找到"
+)
+_SPACE_THESIS_SYS = (
+    "你在概括当前知识空间已就绪材料的主旨。用代表段落，不要当成某一页的条款。"
+    "资料不足以回答时，回答必须且只能是：知识库中未找到"
+)
+
+
+def _filename_of(raw: str) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    name, _page = split_page_anchor(text)
+    return name
+
+
+async def thesis_query(
+    workspace: str,
+    question: str,
+    conversation_history: list[dict[str, str]],
+    filenames: list[str] | None,
+    single: bool,
+    progress_callback: Callable[[str], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    # 用 LightRAG naive 取块，再按点名/选中的文档过滤，产品层生成主旨。
+    rag = await get_rag(workspace)
+    result = await rag.aquery_llm(
+        question,
+        param=QueryParam(
+            mode="naive",
+            enable_rerank=True,
+            chunk_top_k=40 if single else 20,
+            stream=False,
+            only_need_context=True,
+            conversation_history=[],
+        ),
+        progress_callback=progress_callback,
+    )
+    data = result.get("data") or {}
+    allowed = set(filenames) if filenames is not None else None
+    chunks: list[dict[str, Any]] = []
+    for chunk in data.get("chunks") or []:
+        content = (chunk.get("content") or "").strip()
+        if not content:
+            continue
+        raw = (chunk.get("file_path") or "").strip()
+        name = _filename_of(raw)
+        if allowed is not None and name not in allowed:
+            continue
+        chunks.append(
+            {
+                "file_path": raw,
+                "content": content,
+                "reference_id": chunk.get("reference_id"),
+            }
+        )
+    if not chunks:
+        return {
+            "status": result.get("status"),
+            "answer": "",
+            "tokens": None,
+            "chunks": [],
+        }
+    if progress_callback:
+        await progress_callback("generating_response")
+    parts = []
+    for chunk in chunks:
+        parts.append("文档：" + _filename_of(chunk["file_path"]) + "\n" + chunk["content"])
+    prompt = "资料：\n" + "\n\n".join(parts) + "\n\n问题：" + question
+    generated = await _llm(
+        prompt,
+        system_prompt=_DOC_THESIS_SYS if single else _SPACE_THESIS_SYS,
+        history_messages=conversation_history,
+        stream=True,
+    )
+    if isinstance(generated, str):
+        return {
+            "status": "success",
+            "answer": generated,
+            "tokens": None,
+            "chunks": chunks,
+        }
+    return {
+        "status": "success",
+        "answer": "",
+        "tokens": generated,
+        "chunks": chunks,
     }
 
 
